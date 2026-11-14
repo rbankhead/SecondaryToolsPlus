@@ -130,7 +130,8 @@ TooltipDataProcessor.AddTooltipPreCall(Enum.TooltipDataType.Unit, function(toolt
 	end
 
 	local _, unit = tooltip:GetUnit()
-	if not unit then
+	-- Unit token is secret in restricted content (instances) and can't be passed to GetGuildInfo.
+	if not unit or issecretvalue(unit) then
 		return
 	end
 
@@ -179,7 +180,7 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tool
 	end
 
 	local _, unit = tooltip:GetUnit()
-	if not unit then
+	if not unit or issecretvalue(unit) then
 		return
 	end
 
@@ -188,13 +189,17 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tool
 		return
 	end
 
-	local targetName
-	if UnitIsUnit(targetUnit, "player") then
-		targetName = ">> YOU <<"
-		tooltip:AddLine("Target: " .. targetName, 1, 0.15, 0.15)
+	-- Unit comparisons and names come back secret in restricted content and can't be tested.
+	local isPlayer = UnitIsUnit(targetUnit, "player")
+	local targetName = UnitName(targetUnit)
+	if issecretvalue(isPlayer) or issecretvalue(targetName) then
+		return
+	end
+
+	if isPlayer then
+		tooltip:AddLine("Target: >> YOU <<", 1, 0.15, 0.15)
 	else
-		targetName = UnitName(targetUnit) or UNKNOWN
-		tooltip:AddLine("Target: " .. targetName, 1, 1, 1)
+		tooltip:AddLine("Target: " .. (targetName or UNKNOWN), 1, 1, 1)
 	end
 
 	tooltip:Show()

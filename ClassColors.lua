@@ -17,7 +17,58 @@
 -- its baked-in hue while keeping the real shape/shading, so the tint reads
 -- as the correct color without changing the bar's look.
 --
--- No settings - always on, same as the original standalone addon.
+local Addon = SecondaryToolsPlus
+
+local db -- SecondaryToolsPlusDB.classColors, set by Addon.InitClassColors
+
+Addon.ClassColorsDefaults = {
+	enabled = true,
+	brightness = 40, -- percent strength of the glow layer
+}
+
+-- A tint can only darken the bar art, so a second copy of the art in ADD
+-- blend, tinted the same color, brightens it. Reuses Blizzard's bar mask to keep the shape.
+local glows = {} -- [healthBar] = Texture
+
+local function GetGlow(healthBar)
+	local glow = glows[healthBar]
+	if glow then
+		return glow
+	end
+
+	local barTexture = healthBar:GetStatusBarTexture()
+	local mask = healthBar:GetParent() and healthBar:GetParent().HealthBarMask
+	if not barTexture then
+		return
+	end
+
+	glow = healthBar:CreateTexture(nil, "ARTWORK", nil, 7)
+	glow:SetAllPoints(barTexture)
+	glow:SetBlendMode("ADD")
+	if mask then
+		glow:AddMaskTexture(mask)
+	end
+	glows[healthBar] = glow
+	return glow
+end
+
+local function ApplyGlow(healthBar, r, g, b)
+	local glow = GetGlow(healthBar)
+	if not glow then
+		return
+	end
+
+	local barTexture = healthBar:GetStatusBarTexture()
+	local atlas = barTexture:GetAtlas()
+	if atlas then
+		glow:SetAtlas(atlas)
+	else
+		glow:SetTexture(barTexture:GetTexture())
+	end
+	glow:SetDesaturated(true)
+	glow:SetVertexColor(r, g, b, (db and db.brightness or 0) / 100)
+	glow:Show()
+end
 
 local function GetPlayerHealthBar()
 	local content = PlayerFrame and PlayerFrame.PlayerFrameContent
@@ -43,20 +94,62 @@ local function ApplyUnitColor(healthBar, unit)
 
 	if UnitIsPlayer(unit) then
 		local _, classFilename = UnitClass(unit)
-		local color = classFilename and RAID_CLASS_COLORS[classFilename]
+		-- Class is secret in restricted content; fall through to the reaction color.
+		local color = not issecretvalue(classFilename) and classFilename and RAID_CLASS_COLORS[classFilename]
 		if color then
 			healthBar:SetStatusBarColor(color.r, color.g, color.b)
+			ApplyGlow(healthBar, color.r, color.g, color.b)
 			return
 		end
 	end
 
-	healthBar:SetStatusBarColor(UnitSelectionColor(unit))
+	local r, g, b = UnitSelectionColor(unit)
+	healthBar:SetStatusBarColor(r, g, b)
+	ApplyGlow(healthBar, r, g, b)
+end
+
+-- The default UI never tints these bars, so its look is undesaturated with a white tint.
+local function ResetColor(healthBar)
+	if not healthBar then
+		return
+	end
+
+	local barTexture = healthBar:GetStatusBarTexture()
+	if barTexture then
+		barTexture:SetDesaturated(false)
+	end
+	healthBar:SetStatusBarColor(1, 1, 1)
+	if glows[healthBar] then
+		glows[healthBar]:Hide()
+	end
+end
+
+local function ApplyEnabled()
+	if db and db.enabled then
+		ApplyUnitColor(GetPlayerHealthBar(), "player")
+		ApplyUnitColor(GetTargetHealthBar(), "target")
+	else
+		ResetColor(GetPlayerHealthBar())
+		ResetColor(GetTargetHealthBar())
+	end
+end
+
+Addon.ClassColors = {
+	ApplyEnabled = ApplyEnabled,
+}
+
+function Addon.InitClassColors(ns)
+	db = ns
 end
 
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:RegisterEvent("PLAYER_TARGET_CHANGED")
 frame:SetScript("OnEvent", function(_, event)
+	if not db or not db.enabled then
+		return
+	end
+
 	if event == "PLAYER_ENTERING_WORLD" then
 		ApplyUnitColor(GetPlayerHealthBar(), "player")
 	elseif event == "PLAYER_TARGET_CHANGED" then

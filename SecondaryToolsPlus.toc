@@ -1,15 +1,15 @@
 ## Interface: 16001
 ## Title: SecondaryToolsPlus
-## Notes: Combined replacement for ClassColoredForeverFrames, SwingTimerBuffTracking, HiddenMicroMenuBagBar, SymmetricalChatAndDamageMeter, and HudTooltipTweaks - one addon, one settings panel (Interface Options -> AddOns -> SecondaryToolsPlus), one Interface version to keep current per patch instead of five.
+## Notes: Class colors, hidden micro menu/bags bar, symmetrical chat and damage meter, tooltip tweaks and raid-style unit frames. Settings: Options -> AddOns -> SecondaryToolsPlus.
 ## Author: Richard Bankhead
-## Version: 1.4.4
+## Version: 1.4.5-diag
 ## SavedVariables: SecondaryToolsPlusDB
 ## SavedVariablesPerCharacter: SecondaryToolsPlusCharDB
 
 Core.lua
 ClassColors.lua
-SwingTimer.lua
 HiddenBars.lua
 ChatDamageMeter.lua
 Tooltip.lua
+RaidFrames.lua
 Options.lua

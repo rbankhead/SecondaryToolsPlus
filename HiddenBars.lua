@@ -17,6 +17,8 @@ local Addon = SecondaryToolsPlus
 Addon.HiddenBarsDefaults = {
 	bagBarMode = "mouseover", -- "visible" | "mouseover" | "hidden"
 	microMenuMode = "mouseover",
+	buffsMode = "visible", -- player buffs (BuffFrame)
+	debuffsMode = "visible", -- player debuffs (DebuffFrame)
 }
 
 local db -- SecondaryToolsPlusDB.hiddenBars, set by Addon.InitHiddenBars
@@ -42,6 +44,12 @@ local function UpdateVisibility()
 	end
 	if BagsBar then
 		BagsBar:SetAlpha(ComputeAlpha(db.bagBarMode, BagsBar))
+	end
+	if BuffFrame then
+		BuffFrame:SetAlpha(ComputeAlpha(db.buffsMode, BuffFrame))
+	end
+	if DebuffFrame then
+		DebuffFrame:SetAlpha(ComputeAlpha(db.debuffsMode, DebuffFrame))
 	end
 end
 Addon.HiddenBars = { UpdateVisibility = UpdateVisibility }

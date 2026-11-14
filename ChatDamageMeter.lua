@@ -65,21 +65,26 @@ end
 
 -- Tried making a bar's per-ability breakdown open on mouseover instead of
 -- click (self:ShowSourceWindow(elementData, false)/self:HideSourceWindow(),
--- the real functions the native click handler uses, confirmed in
--- DamageMeterSessionWindow.lua) - reverted. Confirmed in-game: calling
--- ShowSourceWindow from this addon's own code taints the session window
--- object the same way creating a secondary window does (see
--- SetSessionDuration above), except this taint hits something that refreshes
--- continuously rather than once - DamageMeterSourceWindow.lua:234
--- (IsShowingSource) compares a secret sourceGUID on every periodic
--- BuildDataProvider refresh, throwing repeatedly (confirmed: error count
--- climbing steadily, not a one-off) for as long as the window stays open.
--- pcall doesn't stop a secret-value error from surfacing either (confirmed
--- separately for the tooltip fix above) - so unlike the other taint issues
--- in this file, there's no way to keep this feature without an addon-driven
--- trigger being the actual cause. Only a real native click avoids tainting
--- the window at all, which is what this reverts to - click-to-expand stays
--- exactly as Blizzard built it.
+-- the real functions the native click handler uses) - reverted again after
+-- actually re-testing live, both in and out of combat. Real cause, traced
+-- through this client's own source (DamageMeterSourceWindow.lua): Show()
+-- fires OnShow -> Refresh -> BuildDataProvider -> GetCombatSessionSource(),
+-- which calls C_DamageMeter.GetCombatSessionSourceFromType(..., self.
+-- sourceGUID, ...) - sourceGUID is secret, and that function's
+-- SecretArguments = "AllowedWhenUntainted" flag (confirmed in the real API
+-- docs) means it refuses a secret argument from ANY tainted caller. Any
+-- addon-triggered call taints the stack immediately, so this fails the same
+-- way regardless of combat state (confirmed: pcall below caught it live,
+-- both in and out of combat) - this was never actually a combat-only
+-- restriction. pcall DOES catch this error cleanly here (no error popup,
+-- confirmed twice) - that contradicts this file's own Tooltip.lua comment
+-- claiming pcall can't catch secret-value errors, so that claim was wrong,
+-- at least for this error type. But catching it doesn't help: the call
+-- being suppressed is the one that fetches the breakdown data, so
+-- swallowing its error just means the window opens with nothing in it
+-- (confirmed: no error, but also no data). No addon-callable path gets the
+-- data without an untainted caller, so this stays unfixable from addon
+-- code - click-to-expand stays exactly as Blizzard built it.
 
 local function FixScrollBoxHeight(win)
 	if not win or not win.GetScrollBox or not win.GetMinimizeContainer then
@@ -93,27 +98,39 @@ local function FixScrollBoxHeight(win)
 	scrollBox:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", -1, 6)
 end
 
--- Confirmed in-game: a secondary session window this addon creates (via the
--- real ShowNewSecondarySessionWindow accessor, not created directly) stays
--- permanently tainted by this addon from then on, not just during the one
--- deferred call that created it - any LATER native code touching that same
--- window object, including a routine combat-session-duration refresh that
--- has nothing to do with this addon, still throws "attempt to compare ...
--- a secret number value, while execution tainted by 'SecondaryToolsPlus'"
--- in DamageMeterSessionWindowMixin:SetSessionDuration (confirmed real,
--- DamageMeterSessionWindow.lua:928 - it just compares durationSeconds ~= 0
--- to decide whether to show a "[MM:SS]" timer prefix). The C_Timer.After(0,
--- ...) defer below still matters for the window's own creation, but can't
--- un-taint it for its whole remaining lifetime, so this wraps the one
--- function that crashes in a pcall instead - worst case the timer prefix on
--- a secondary window just doesn't update for a tick, instead of a Lua error
--- popping up on every combat tick.
-local originalSetSessionDuration = DamageMeterSessionWindowMixin.SetSessionDuration
-DamageMeterSessionWindowMixin.SetSessionDuration = function(self, ...)
-	local ok = pcall(originalSetSessionDuration, self, ...)
-	if not ok then
+-- Any call into Blizzard's damage meter code (creating windows, setting their
+-- type, enabling the CVar) taints those windows for the session. Blizzard
+-- saves that setup per character and rebuilds it untainted on the next load,
+-- so after doing it once we ask for a single /reload.
+-- Own frame rather than StaticPopupDialogs, so Blizzard's popup table isn't tainted.
+local needsReload = false
+local reloadPopup
+
+local function PromptReloadIfNeeded()
+	if not needsReload then
 		return
 	end
+	needsReload = false
+
+	if not reloadPopup then
+		reloadPopup = CreateFrame("Frame", nil, UIParent, "BasicFrameTemplateWithInset")
+		reloadPopup:SetSize(340, 120)
+		reloadPopup:SetPoint("CENTER", 0, 150)
+		reloadPopup:SetFrameStrata("DIALOG")
+		reloadPopup.TitleText:SetText("SecondaryToolsPlus")
+
+		local text = reloadPopup:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		text:SetPoint("TOP", 0, -34)
+		text:SetWidth(310)
+		text:SetText("Damage meter set up for this character.\nReload now to prevent combat errors.")
+
+		local button = CreateFrame("Button", nil, reloadPopup, "UIPanelButtonTemplate")
+		button:SetSize(120, 24)
+		button:SetPoint("BOTTOM", 0, 14)
+		button:SetText("Reload UI")
+		button:SetScript("OnClick", ReloadUI)
+	end
+	reloadPopup:Show()
 end
 
 -- ChatFrame1EditBox (the "Say:" draft box) default-anchors its TOPLEFT to
@@ -176,6 +193,12 @@ local function HideChatSideButtons()
 		if button then
 			button:SetParent(hiddenHolder)
 		end
+	end
+
+	-- Chat alerts anchor to ChatFrame1ButtonFrame, which sits off-screen once chat is flush left.
+	if ChatAlertFrame and ChatFrame1 then
+		ChatAlertFrame:ClearAllPoints()
+		ChatAlertFrame:SetPoint("BOTTOMLEFT", ChatFrame1, "TOPLEFT", 0, 27)
 	end
 end
 
@@ -272,6 +295,7 @@ local function RestoreWindowTypes()
 		local win = savedType and DamageMeter:GetSessionWindow(index)
 		if win and win:IsShown() and DamageMeter:GetSessionWindowDamageMeterType(win) ~= savedType then
 			DamageMeter:SetSessionWindowDamageMeterType(win, savedType)
+			needsReload = true
 		end
 	end
 end
@@ -287,6 +311,7 @@ local function ApplyWindowCount(desiredCount)
 
 	while DamageMeter:GetCurrentSessionWindowCount() < desiredCount and DamageMeter:CanShowNewSecondarySessionWindow() do
 		DamageMeter:ShowNewSecondarySessionWindow()
+		needsReload = true
 	end
 
 	local maxCount = DamageMeter.GetMaxSessionWindowCount and DamageMeter:GetMaxSessionWindowCount() or 3
@@ -297,6 +322,7 @@ local function ApplyWindowCount(desiredCount)
 		local win = DamageMeter:GetSessionWindow(index)
 		if win and win:IsShown() and DamageMeter:CanHideSessionWindow(win) then
 			DamageMeter:HideSessionWindow(win)
+			needsReload = true
 		end
 	end
 
@@ -362,31 +388,18 @@ local function MirrorToChat()
 	-- edge, but mirroring its measured GetLeft()/GetBottom() still left
 	-- visible gaps here, so whatever chat's true margins are, they aren't
 	-- reproducing correctly through this panel's own border art.
-	DamageMeter:ClearAllPoints()
-	DamageMeter:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", 0, 0)
+	-- Edit Mode's SetPoint/ClearAllPoints overrides write Edit Mode state; the saved base methods only move the frame.
+	local clearAllPoints = DamageMeter.ClearAllPointsBase or DamageMeter.ClearAllPoints
+	local setPoint = DamageMeter.SetPointBase or DamageMeter.SetPoint
+	clearAllPoints(DamageMeter)
+	setPoint(DamageMeter, "BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", 0, 0)
 	DamageMeter:SetSize(width, height)
 	DamageMeter:SetAlpha(1)
 
-	-- DamageMeter:Show() (and ShowNewSecondarySessionWindow/HideSessionWindow
-	-- inside ApplyWindowCount) can trigger a session window's own OnShow
-	-- chain synchronously - confirmed in-game via the real error: Blizzard's
-	-- own DamageMeterSessionWindow.lua:SetSessionDuration compares a live
-	-- combat session's duration, which is a "secret" number while a session
-	-- is active (the same anti-automation secret-value system that also
-	-- guards combat log aura data on this client), and that comparison
-	-- throws once the call stack is "tainted" by this addon having called
-	-- Show()/etc directly. Deferring one frame via C_Timer.After(0, ...) runs
-	-- that chain in a fresh, untainted call stack instead - the standard way
-	-- to hand a call back to a clean execution context on this client.
-	--
-	-- That taint fix is a separate concern from combat lockdown, which
-	-- ReapplyPositioning below guards against instead (covers this and
-	-- FlushChatToCorner's own ChatFrame1 manipulation together, in one
-	-- place, rather than duplicating the guard in each).
 	C_Timer.After(0, function()
-		DamageMeter:Show()
 		ApplyWindowCount(GetDesiredWindowCount())
 		LayoutSessionWindows()
+		PromptReloadIfNeeded()
 	end)
 end
 Addon.ChatDamageMeter = { MirrorToChat = MirrorToChat }
@@ -446,6 +459,14 @@ local function IsChatFlush()
 	return left and bottom and math.abs(left) < 0.5 and math.abs(bottom) < 0.5
 end
 
+local function IsMeterFlush()
+	if not DamageMeter then
+		return true
+	end
+	local right, bottom = DamageMeter:GetRight(), DamageMeter:GetBottom()
+	return right and bottom and math.abs(right - UIParent:GetRight()) < 0.5 and math.abs(bottom) < 0.5
+end
+
 local initialized = false
 
 local frame = CreateFrame("Frame")
@@ -465,6 +486,7 @@ frame:SetScript("OnEvent", function()
 	-- which left this addon with nothing to show or resize at all.
 	if not GetCVarBool("damageMeterEnabled") then
 		SetCVar("damageMeterEnabled", "1")
+		needsReload = true
 	end
 
 	ReapplyPositioning()
@@ -483,7 +505,7 @@ frame:SetScript("OnEvent", function()
 			return
 		end
 		positionElapsed = 0
-		if not IsChatFlush() then
+		if not IsChatFlush() or not IsMeterFlush() then
 			ReapplyPositioning()
 		end
 	end)
