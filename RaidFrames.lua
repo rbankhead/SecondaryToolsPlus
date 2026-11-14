@@ -37,6 +37,7 @@ Addon.RaidFramesDefaults = {
 	spinner = true,
 	countdown = 0, -- seconds; time-left numbers show below this, 0 = off
 	sort = "default", -- "default" | "soonest" | "latest"
+	castBarPos = "below", -- "below" | "above"
 }
 
 Addon.RaidFrames = { Refresh = function() end }
@@ -193,6 +194,29 @@ local function Build()
 		predicted[f] = { mine = mine, others = others, absorb = absorb, glow = glow }
 	end
 
+	-- Blizzard's shield look, copied from the frame's own (hidden) absorb textures: the fill, then its tiled stripes.
+	-- Blizzard only fills those in during frame setup, so this runs from our setup function, once it finds them.
+	local function applyShieldLook(f)
+		local p = predicted[f]
+		if not p or p.shieldDone then return end
+		local ta, to = f.totalAbsorb, f.totalAbsorbOverlay
+		local atlas, tex = ta and ta:GetAtlas(), ta and ta:GetTexture()
+		if not (atlas or tex) then return end
+		p.shieldDone = true
+		local fill = p.absorb:GetStatusBarTexture()
+		if atlas then fill:SetAtlas(atlas) else fill:SetTexture(tex) end
+		p.absorb:SetStatusBarColor(1, 1, 1, 1)
+		-- The stripes are an atlas (one piece of a larger sheet), so tile the atlas, not its file
+		local stripesAtlas = to and to:GetAtlas()
+		if stripesAtlas then
+			local overlay = p.absorb:CreateTexture(nil, "ARTWORK", nil, 1)
+			overlay:SetAllPoints(fill)
+			overlay:SetAtlas(stripesAtlas)
+			overlay:SetHorizTile(true)
+			overlay:SetVertTile(true)
+		end
+	end
+
 	local function updatePrediction(f)
 		local p = predicted[f]
 		if not p then return end
@@ -285,6 +309,7 @@ local function Build()
 		if hasSecrets then options.displaySelectionHighlight = false end
 		return function(frame)
 			DefaultCompactUnitFrameSetup(frame)
+			applyShieldLook(frame)
 			frame.updateAllSetupFunc = nil
 			local w, h = frame:GetSize()
 			frame:SetSize(w * db.widthPct / 100, h * db.heightPct / 100)
@@ -574,16 +599,23 @@ local function Build()
 			end
 		end
 		f.belowHeight = offsets.below
+		f.aboveHeight = offsets.above
 	end
 
-	-- Blizzard's target and focus cast bars, under our frames and any aura rows below them
+	-- Blizzard's target and focus cast bars, below or above our frames, clear of any aura rows on that side
 	local castBars = {} -- [our frame] = Blizzard cast bar
 	local function placeCastBars()
 		for f, bar in pairs(castBars) do
-			local y = -4 - (f.belowHeight or 0)
 			bar:ClearAllPoints()
-			bar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 20, y) -- room for the spell icon on its left
-			bar:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", -2, y)
+			if db.castBarPos == "above" then
+				local y = 18 + (f.aboveHeight or 0) -- the spell name hangs below the bar; clear it too
+				bar:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 20, y) -- room for the spell icon on its left
+				bar:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", -2, y)
+			else
+				local y = -4 - (f.belowHeight or 0)
+				bar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 20, y) -- room for the spell icon on its left
+				bar:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", -2, y)
+			end
 		end
 	end
 

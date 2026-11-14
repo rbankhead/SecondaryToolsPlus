@@ -421,6 +421,21 @@ function Options:BuildRaidFramesPanel()
 	rfGap:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 20, y - 10)
 	y = y - 60
 
+	y = MakeSection(scrollChild, y, "Cast Bars", "Target and focus cast bars. They stay clear of any buff and debuff rows on the same side.")
+
+	local castBarLabel = scrollChild:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	castBarLabel:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 16, y)
+	castBarLabel:SetText("Cast bar position")
+	y = y - 20
+
+	local rfCastBarPos = MakeRadioDropdown(scrollChild, 120, {
+		{ label = "Below", value = "below", tooltip = "Under the frame." },
+		{ label = "Above", value = "above", tooltip = "Over the frame." },
+	}, function(value) return Db() and value == Db().castBarPos end,
+		function(value) Set("castBarPos", value) end)
+	rfCastBarPos:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 18, y)
+	y = y - 34
+
 	y = MakeSection(scrollChild, y, "Buffs and Debuffs",
 		"Inside the frame they share one line: player has debuffs left and buffs right, target the reverse.")
 
