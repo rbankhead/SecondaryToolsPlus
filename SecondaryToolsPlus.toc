@@ -12,4 +12,6 @@ HiddenBars.lua
 ChatDamageMeter.lua
 Tooltip.lua
 RaidFrames.lua
+AutomationNPCs.lua
+Automation.lua
 Options.lua

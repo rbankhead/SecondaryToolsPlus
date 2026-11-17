@@ -40,6 +40,7 @@ frame:SetScript("OnEvent", function(_, _, arg1)
 	local chatDamageMeterNs = EnsureNamespace(Addon.db, "chatDamageMeter", Addon.ChatDamageMeterDefaults)
 	local tooltipNs = EnsureNamespace(Addon.db, "tooltip", Addon.TooltipDefaults)
 	local raidFramesNs = EnsureNamespace(Addon.db, "raidFrames", Addon.RaidFramesDefaults)
+	local automationNs = EnsureNamespace(Addon.db, "automation", Addon.AutomationDefaults)
 	-- Settings left behind by removed features
 	Addon.db.buffSpinner, Addon.db.portraits, Addon.db.swingTimerLearned, Addon.charDb.swingTimer = nil, nil, nil, nil
 
@@ -57,6 +58,9 @@ frame:SetScript("OnEvent", function(_, _, arg1)
 	end
 	if Addon.InitRaidFrames then
 		Addon.InitRaidFrames(raidFramesNs)
+	end
+	if Addon.InitAutomation then
+		Addon.InitAutomation(automationNs)
 	end
 
 	if Addon.Options then

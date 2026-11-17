@@ -370,7 +370,147 @@ function Options:Init()
 	end
 
 	Options:BuildRaidFramesPanel()
+	Options:BuildAutomationPanel()
 	Settings.RegisterAddOnCategory(category)
+end
+
+function Options:BuildAutomationPanel()
+	local page, scrollChild = MakePage("Automation", "Quests, gossip, vendors and party invites, as in Leatrix Plus.")
+	local y = -8
+	local refreshers = {}
+	local checks = {}
+
+	local function Db()
+		return Addon.db and Addon.db.automation
+	end
+
+	local function addChecks(items)
+		for _, item in ipairs(items) do
+			local check = MakeCheck(scrollChild, item.label, function(value)
+				Db()[item.key] = value
+			end)
+			check:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", item.indent and 40 or 16, y)
+			checks[item.key] = check
+			y = y - 30
+		end
+	end
+
+	y = MakeSection(scrollChild, y, "Enable")
+	addChecks({
+		{ key = "quests", label = "Automate quests" },
+		{ key = "gossip", label = "Automate gossip (Alt picks a lone option; service NPCs without Alt)" },
+		{ key = "sellJunk", label = "Sell junk automatically (hold Shift at a merchant to skip)" },
+		{ key = "repair", label = "Repair automatically (hold Shift at a merchant to skip)" },
+		{ key = "partyFriends", label = "Accept party invites from friends (not while queued)" },
+		{ key = "friendsGuild", label = "Treat online guild members as friends" },
+		{ key = "friendsCommunities", label = "Treat online community members as friends" },
+	})
+	y = y - 10
+
+	y = MakeSection(scrollChild, y, "Quests", "Quests that take gold, currency, a crafting reagent or an account-bound item aren't turned in, nor ones with a choice of rewards.")
+	addChecks({
+		{ key = "questRegular", label = "Accept regular quests" },
+		{ key = "questDaily", label = "Accept daily quests" },
+		{ key = "questWeekly", label = "Accept weekly quests" },
+		{ key = "questCompleted", label = "Turn in completed quests" },
+		{ key = "questRequireKey", label = "Automate only while the override key is held (unticked: holding it pauses automation)" },
+	})
+	local keyLabel = scrollChild:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	keyLabel:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 16, y)
+	keyLabel:SetText("Override key")
+	y = y - 20
+	local keyDropdown = MakeRadioDropdown(scrollChild, 160, {
+		{ label = "Shift", value = 1 }, { label = "Alt", value = 2 }, { label = "Ctrl", value = 3 }, { label = "Cmd (Mac)", value = 4 },
+	}, function(value) return Db() and Db().questKey == value end, function(value) Db().questKey = value end)
+	keyDropdown:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 18, y)
+	y = y - 40
+
+	y = MakeSection(scrollChild, y, "Sell Junk")
+	addChecks({
+		{ key = "sellSummary", label = "Show vendor summary in chat" },
+		{ key = "sellNoGreyGear", label = "Exclude all unbound grey gear" },
+	})
+	local exLabel = scrollChild:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	exLabel:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 16, y)
+	exLabel:SetText("Exclusions: item IDs separated by commas. Grey ones are kept, white ones are sold.")
+	y = y - 22
+	exLabel:SetPoint("RIGHT", scrollChild, "RIGHT", -16, 0)
+	exLabel:SetJustifyH("LEFT")
+	local exBox = CreateFrame("EditBox", nil, scrollChild, "InputBoxTemplate")
+	exBox:SetSize(420, 22)
+	exBox:SetAutoFocus(false)
+	exBox:SetMaxLetters(2000)
+	exBox:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 24, y)
+	exBox:SetScript("OnTextChanged", function(self, userInput)
+		if not userInput then return end
+		Db().sellExclusions = self:GetText()
+		Addon.Automation.ParseExclusions()
+	end)
+	exBox:SetScript("OnEditFocusLost", function(self) self:SetText(Db().sellExclusions) end)
+	exBox:SetScript("OnEnterPressed", exBox.ClearFocus)
+	-- Hover: what each listed item is and what happens to it
+	exBox:SetScript("OnEnter", function(self)
+		local groups, order = {}, { "Keep", "Sell", "Duplicates", "Cannot be sold", "Incompatible" }
+		local seen = {}
+		for _, id in ipairs({ strsplit(",", ((Db().sellExclusions or ""):gsub("[^,%d]", ""))) }) do
+			id = tonumber(id)
+			local link, quality, price
+			if id then
+				local _
+				_, link, quality, _, _, _, _, _, _, _, price = C_Item.GetItemInfo(id)
+			end
+			if link and price then
+				local group
+				if seen[id] then
+					group = "Duplicates"
+				elseif price == 0 then
+					group = "Cannot be sold"
+				elseif quality == 0 then
+					group = "Keep"
+				elseif quality == 1 then
+					group = "Sell"
+				else
+					group = "Incompatible"
+				end
+				seen[id] = true
+				groups[group] = groups[group] or {}
+				table.insert(groups[group], link .. " (" .. id .. ")")
+			end
+		end
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:AddLine("Exclusions")
+		local any = false
+		for _, group in ipairs(order) do
+			if groups[group] then
+				any = true
+				GameTooltip:AddLine(" ")
+				GameTooltip:AddLine(group)
+				for _, line in ipairs(groups[group]) do GameTooltip:AddLine(line) end
+			end
+		end
+		if not any then GameTooltip:AddLine("Nothing to see here.", 1, 1, 1) end
+		GameTooltip:Show()
+	end)
+	exBox:SetScript("OnLeave", GameTooltip_Hide)
+	y = y - 36
+
+	y = MakeSection(scrollChild, y, "Repair")
+	addChecks({
+		{ key = "repairGuild", label = "Repair using guild funds if available" },
+		{ key = "repairSummary", label = "Show repair summary in chat" },
+	})
+
+	table.insert(refreshers, function()
+		local d = Db()
+		if d then
+			for key, check in pairs(checks) do check:SetChecked(d[key]) end
+			exBox:SetText(d.sellExclusions or "")
+		end
+	end)
+
+	FinishPage(page, scrollChild, y, refreshers)
+	page:HookScript("OnShow", function() Addon.Automation.showItemIDs = true end)
+	page:HookScript("OnHide", function() Addon.Automation.showItemIDs = false end)
 end
 
 function Options:BuildRaidFramesPanel()
