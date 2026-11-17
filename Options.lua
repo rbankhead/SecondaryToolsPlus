@@ -516,8 +516,10 @@ function Options:BuildRaidFramesPanel()
 
 	local rfSizeSliders = {}
 	for _, s in ipairs({
-		{ key = "buffsSize", label = "Buff icon size", min = 8, max = 48 },
-		{ key = "debuffsSize", label = "Debuff icon size", min = 8, max = 48 },
+		{ key = "buffsSize", label = "Player buff icon size", min = 8, max = 48 },
+		{ key = "debuffsSize", label = "Player debuff icon size", min = 8, max = 48 },
+		{ key = "targetBuffsSize", label = "Target buff icon size", min = 8, max = 48 },
+		{ key = "targetDebuffsSize", label = "Target debuff icon size", min = 8, max = 48 },
 	}) do
 		local slider = MakeSlider(scrollChild, s.label, s.min, s.max, 1, function(value)
 			Set(s.key, value)

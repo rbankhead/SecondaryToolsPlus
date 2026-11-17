@@ -42,30 +42,85 @@ Addon.RaidFramesDefaults = {
 
 Addon.RaidFrames = { Refresh = function() end }
 
+-- buffsSize/debuffsSize are the player's; not in the defaults, so they start from the player's size
+local TARGET_SIZE_KEYS = { buffs = "targetBuffsSize", debuffs = "targetDebuffsSize" }
+
 -- Our frames run Blizzard's code tainted, and tainted code can't compare Forever's secret values.
 local hasSecrets = select(4, GetBuildInfo()) >= 16000
 
 local function Build()
-	-- Some units report identity and class as secrets; Blizzard's health color tests them and throws.
-	-- On a throw, color by reaction instead; the bar's C API takes secrets.
+	-- Blizzard's health color tests secrets (UnitIsUnit, UnitClass), so it always throws on our frames.
+	-- Same rules as CompactUnitFrame_UpdateHealthColor, minus threat coloring, with no secret ever tested.
 	local function safeColor(f)
 		if not hasSecrets then return CompactUnitFrame_UpdateHealthColor(f) end
-		if not pcall(CompactUnitFrame_UpdateHealthColor, f) then
-			f.healthBar:SetStatusBarColor(UnitSelectionColor(f.unit))
+		local unit, opts = f.unit, f.optionTable
+		local r, g, b
+		if not UnitIsConnected(unit) or (UnitIsDead(unit) and not UnitIsPlayer(unit)) then
+			r, g, b = 0.5, 0.5, 0.5
+		else
+			local _, class = UnitClass(unit)
+			local classColor
+			if canaccessvalue(class) then
+				classColor = RAID_CLASS_COLORS[class]
+			else
+				-- Takes the secret class; the color comes back with secret fields, which the bar accepts
+				classColor = C_ClassColor.GetClassColor(class)
+				if issecretvalue(classColor) then classColor = nil end
+			end
+			if classColor and (opts.allowClassColorsForNPCs or UnitIsPlayer(unit)) and CompactUnitFrame_GetOptionUseClassColors(f) then
+				r, g, b = classColor:GetRGB()
+			elseif CompactUnitFrame_IsTapDenied(f) then
+				r, g, b = 0.9, 0.9, 0.9
+			elseif opts.colorHealthBySelection then
+				r, g, b = UnitSelectionColor(unit)
+			elseif UnitIsFriend("player", unit) then
+				r, g, b = CompactUnitFrame_GetOptionCustomHealthBarColors(f):GetRGB()
+			else
+				r, g, b = 1, 0, 0
+			end
+		end
+		f.healthBar:SetStatusBarColor(r, g, b)
+		if opts.colorHealthWithExtendedColors then
+			f.selectionHighlight:SetVertexColor(r, g, b)
+		else
+			f.selectionHighlight:SetVertexColor(1, 1, 1)
+		end
+		if f.background then
+			f.background:SetVertexColor(CompactUnitFrame_GetOptionCustomHealthBarColorBG(f):GetRGB())
 		end
 	end
-	-- Health is set before the color throws, so only the color needs redoing
+	-- Runs one independent step of a refresh: a throw is reported (error frame, BugSack) but can't skip the steps after it
+	local isolated = securecallfunction or function(fn, ...)
+		local ok, err = pcall(fn, ...)
+		if not ok then geterrorhandler()(err) end
+	end
+	-- CompactUnitFrame_UpdateHealth with our color in place of Blizzard's
 	local function safeHealth(f)
 		if not hasSecrets then return CompactUnitFrame_UpdateHealth(f) end
-		if not pcall(CompactUnitFrame_UpdateHealth, f) then safeColor(f) end
+		local health = UnitHealth(f.displayedUnit)
+		if f.optionTable.smoothHealthUpdates then
+			if f.newUnit then
+				f.healthBar:ResetSmoothedValue(health)
+				f.newUnit = false
+			else
+				f.healthBar:SetSmoothedValue(health)
+			end
+		else
+			f.healthBar:SetValue(health)
+		end
+		-- Its checks (e.g. UnitIsUnit with "target") can be secret in battlegrounds; a throw mustn't stop the redraw
+		pcall(CompactUnitFrame_UpdateName, f)
+		safeColor(f)
 	end
-	-- UpdateAll's steps after health: a throw in the health color aborts all of them. Mirrors CompactUnitFrame_UpdateAll.
+	-- CompactUnitFrame_UpdateAll with our health update; temp max health loss is skipped, it clamps secret health
 	local AFTER_HEALTH = { "UpdateMaxPower", "UpdatePower", "UpdatePowerColor", "UpdateAggroHighlight", "UpdateAggroFlash",
 		"UpdateHealthBorder", "UpdateInRange", "UpdateDistance", "UpdateStatusText", "UpdateHealPrediction", "UpdateRoleIcon",
 		"UpdateReadyCheck", "UpdateCenterStatusIcon", "UpdatePlayerLevelDiff", "UpdateWidgetSet", "UpdateLevel" }
 	local function safeUpdateAll(f)
 		if not hasSecrets then return CompactUnitFrame_UpdateAll(f) end
-		if pcall(CompactUnitFrame_UpdateAll, f) or not UnitExists(f.displayedUnit) then return end
+		CompactUnitFrame_UpdateInVehicle(f)
+		CompactUnitFrame_UpdateVisible(f)
+		if not UnitExists(f.displayedUnit) then return end
 		pcall(CompactUnitFrame_UpdateMaxHealth, f)
 		safeHealth(f)
 		for _, name in ipairs(AFTER_HEALTH) do
@@ -122,19 +177,19 @@ local function Build()
 		end
 
 		if hasSecrets then
-			local onEvent = f:GetScript("OnEvent")
-			if onEvent then
-				f:SetScript("OnEvent", function(self, ...)
-					if not pcall(onEvent, self, ...) then update(self) end
-				end)
+			-- Stored as f.OnEvent: CompactUnitFrame_SetUnit re-applies that, replacing a plain SetScript
+			local onEvent = f:GetScript("OnEvent") or CompactUnitFrame_OnEvent
+			f.OnEvent = function(self, ...)
+				if not pcall(onEvent, self, ...) then update(self) end
 			end
+			f:SetScript("OnEvent", f.OnEvent)
 			-- Replaces CompactUnitFrame_OnUpdate, so it stays registered every frame instead of only when dirty
 			f.OnUpdate = function(self, elapsed)
-				if not pcall(CompactUnitFrame_OnUpdate, self, elapsed) then
-					self.healthDirty = false -- health was set before the color threw; don't retry it every frame
-					safeColor(self)
-					pcall(CompactUnitFrame_OnUpdate, self, elapsed)
+				if self.healthDirty then
+					self.healthDirty = false
+					safeHealth(self)
 				end
+				pcall(CompactUnitFrame_OnUpdate, self, elapsed)
 			end
 			CompactUnitFrame_CheckNeedsUpdate(f)
 		end
@@ -311,7 +366,10 @@ local function Build()
 			DefaultCompactUnitFrameSetup(frame)
 			applyShieldLook(frame)
 			frame.updateAllSetupFunc = nil
-			local w, h = frame:GetSize()
+			-- Blizzard's size comes from the character's Edit Mode layout, which can differ per character.
+			-- Keep the first size seen account-wide so every character gets the same frames
+			if not db.baseSize then db.baseSize = { frame:GetSize() } end
+			local w, h = db.baseSize[1], db.baseSize[2]
 			frame:SetSize(w * db.widthPct / 100, h * db.heightPct / 100)
 			CompactUnitFrame_SetOptionTable(frame, options)
 			-- Always show power, even with the raid "Display Power Bars" setting off. Mirrors DefaultCompactUnitFrameSetup.
@@ -408,40 +466,49 @@ local function Build()
 		local row = CreateFrame("Frame", nil, f)
 		row:SetFrameLevel(f:GetFrameLevel() + 5)
 		row.key, row.filter, row.max = key, filter, MAX_AURAS
+		row.sizeKey = f == target and TARGET_SIZE_KEYS[key] or key .. "Size"
 		if hasSecrets then
-			-- Addons can't read auras in combat on Forever; this container has secure code fill our buttons
-			row.container = CreateFrame("AuraContainer", nil, row, "CustomAuraContainerTemplate")
-			row.container:SetPoint("TOPLEFT")
-			row.container:AddAuraGroup(AURA_GROUP, filter, {
-				maxFrameCount = MAX_AURAS,
-				initializeFrame = function(b)
-					local size = row.size or 22
-					b:SetSize(size, size)
-					local border, icon, count = iconParts(b)
-					b:SetIcon(icon)
-					b:SetApplicationCount(count)
-					local dispel = b:CreateTexture(nil, "BORDER")
-					dispel:SetAllPoints(border)
-					dispel:SetTexture("Interface\\Buttons\\WHITE8x8")
-					-- Target buffs also get a border (blue for Magic), shown only while the target is an enemy
-					local enemyBuffs = f == target and key == "buffs"
-					b:AddDispelTypeTexture(dispel, { style = Enum.CustomAuraButtonDispelTypeTextureStyle.PreserveAsset,
-						showWhenHelpful = enemyBuffs })
-					if enemyBuffs then
-						b.stpEnemyDispel = dispel
-						dispel:SetAlpha(row.hostile and 1 or 0)
-					end
-					-- Duration swipe; the container fills it from secure code, so it keeps working in combat
-					local cd = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
-					cd:SetAllPoints(icon)
-					cd:SetReverse(true)
-					cd:SetDrawEdge(true)
-					cd:SetCountdownFont("NumberFontNormalSmall")
-					b.stpCooldown = cd
-					applyCooldown(b)
-				end,
-			})
-			row.container:SetEnabled(true)
+			-- Addons can't read auras in combat on Forever; a container has secure code fill our buttons.
+			-- Its buttons are locked to addon code once made, so a border can't be toggled per button
+			row.containers = {}
+			local function addContainer(helpfulBorders)
+				local c = CreateFrame("AuraContainer", nil, row, "CustomAuraContainerTemplate")
+				c:SetPoint("TOPLEFT")
+				c:AddAuraGroup(AURA_GROUP, filter, {
+					maxFrameCount = MAX_AURAS,
+					initializeFrame = function(b)
+						local size = row.size or 22
+						b:SetSize(size, size)
+						local border, icon, count = iconParts(b)
+						b:SetIcon(icon)
+						b:SetApplicationCount(count)
+						local dispel = b:CreateTexture(nil, "BORDER")
+						dispel:SetAllPoints(border)
+						dispel:SetTexture("Interface\\Buttons\\WHITE8x8")
+						b:AddDispelTypeTexture(dispel, { style = Enum.CustomAuraButtonDispelTypeTextureStyle.PreserveAsset,
+							showWhenHelpful = helpfulBorders })
+						-- Duration swipe; the container fills it from secure code, so it keeps working in combat
+						local cd = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
+						cd:SetAllPoints(icon)
+						cd:SetReverse(true)
+						cd:SetDrawEdge(true)
+						cd:SetCountdownFont("NumberFontNormalSmall")
+						b.stpCooldown = cd
+						applyCooldown(b)
+					end,
+				})
+				c:SetEnabled(true)
+				table.insert(row.containers, c)
+				return c
+			end
+			if f == target and key == "buffs" then
+				-- Enemy buffs get a border (blue for Magic), friendly ones don't: two copies, updateAuras fades in one
+				row.enemyContainer = addContainer(true)
+				row.friendlyContainer = addContainer(false)
+				row.friendlyContainer:SetAlpha(0)
+			else
+				addContainer(false)
+			end
 		else
 			for i = 1, MAX_AURAS do
 				local b = CreateFrame("Frame", nil, row)
@@ -484,17 +551,24 @@ local function Build()
 
 	local function updateAuras(f)
 		for _, row in ipairs(f.auraRows) do
-			if row.container then
-				if f == target and row.key == "buffs" then
-					row.hostile = f.unit and UnitCanAttack("player", f.unit) or false
-					for i = 1, row.container:GetAuraGroupFrameCount(AURA_GROUP) do
-						local b = row.container:GetAuraGroupFrame(AURA_GROUP, i)
-						if b.stpEnemyDispel then b.stpEnemyDispel:SetAlpha(row.hostile and 1 or 0) end
+			if row.containers then
+				if f.unit then
+					for _, c in ipairs(row.containers) do
+						isolated(function()
+							c:SetUnit(f.unit)
+							c:UpdateAllAuras()
+						end)
 					end
 				end
-				if f.unit then
-					row.container:SetUnit(f.unit)
-					row.container:UpdateAllAuras()
+				if row.enemyContainer then
+					-- Whether we can attack the target can be a secret in combat: never test it in Lua (that throws),
+					-- hand it straight to SetAlphaFromBoolean, which takes secrets
+					isolated(function()
+						local hostile = false
+						if f.unit then hostile = UnitCanAttack("player", f.unit) end
+						row.enemyContainer:SetAlphaFromBoolean(hostile, 1, 0)
+						row.friendlyContainer:SetAlphaFromBoolean(hostile, 0, 1)
+					end)
 				end
 			else
 				for i, b in ipairs(row) do
@@ -528,7 +602,7 @@ local function Build()
 			local pos = db[row.key .. "Pos"]
 			row:SetShown(db[row.key])
 			if row:IsShown() then
-				local size, gap = db[row.key .. "Size"], GAP
+				local size, gap = db[row.sizeKey], GAP
 				local fromRight, up = false, false
 				local perRow = db.perRow
 				row:ClearAllPoints()
@@ -564,27 +638,27 @@ local function Build()
 					b:ClearAllPoints()
 					b:SetPoint(corner, row, corner, (fromRight and -1 or 1) * (i - 1) * (size + gap), 0)
 				end
-				if row.container then
-					row.container:ClearAllPoints()
-					row.container:SetPoint(corner, row, corner, (fromRight and -1 or 1) * skip * (size + gap), 0)
-					row.container:SetFlowLayoutAnchorPoint(corner)
-					row.container:SetFlowLayoutGrowthDirection(fromRight and AnchorUtil.FlowDirection.Left or AnchorUtil.FlowDirection.Right,
+				for _, c in ipairs(row.containers or {}) do
+					c:ClearAllPoints()
+					c:SetPoint(corner, row, corner, (fromRight and -1 or 1) * skip * (size + gap), 0)
+					c:SetFlowLayoutAnchorPoint(corner)
+					c:SetFlowLayoutGrowthDirection(fromRight and AnchorUtil.FlowDirection.Left or AnchorUtil.FlowDirection.Right,
 						up and AnchorUtil.FlowDirection.Up or AnchorUtil.FlowDirection.Down)
 					-- Wraps once the next icon would pass perRow icons (AnchorUtil.ApplyFlowLayout counts spacing per icon)
-					row.container:SetFlowLayoutMaximumLineSize(perRow * (size + gap) - gap + 0.5)
+					c:SetFlowLayoutMaximumLineSize(perRow * (size + gap) - gap + 0.5)
 					-- Blizzard's own comparators: ExpirationOnly puts timed auras soonest-first, permanent ones last
 					if db.sort == "default" then
-						row.container:SetAuraGroupSortMethod(AURA_GROUP, AuraContainerSortMethod.Default, AuraContainerSortDirection.Normal)
+						c:SetAuraGroupSortMethod(AURA_GROUP, AuraContainerSortMethod.Default, AuraContainerSortDirection.Normal)
 					else
-						row.container:SetAuraGroupSortMethod(AURA_GROUP, AuraContainerSortMethod.ExpirationOnly,
+						c:SetAuraGroupSortMethod(AURA_GROUP, AuraContainerSortMethod.ExpirationOnly,
 							db.sort == "latest" and AuraContainerSortDirection.Reverse or AuraContainerSortDirection.Normal)
 					end
-					row.container:SetAuraGroupMaxFrameCount(AURA_GROUP, row.max)
-					row.container:SetAuraGroupLayout(AURA_GROUP, { elementSpacing = gap, lineSpacing = gap, elementWidth = size, elementHeight = size })
+					c:SetAuraGroupMaxFrameCount(AURA_GROUP, row.max)
+					c:SetAuraGroupLayout(AURA_GROUP, { elementSpacing = gap, lineSpacing = gap, elementWidth = size, elementHeight = size })
 					-- The buttons are locked in combat; a size changed mid-fight applies on the next refresh
 					if not InCombatLockdown() then
-						for i = 1, row.container:GetAuraGroupFrameCount(AURA_GROUP) do
-							local b = row.container:GetAuraGroupFrame(AURA_GROUP, i)
+						for i = 1, c:GetAuraGroupFrameCount(AURA_GROUP) do
+							local b = c:GetAuraGroupFrame(AURA_GROUP, i)
 							b:SetSize(size, size)
 							applyCooldown(b)
 						end
@@ -755,19 +829,21 @@ local function Build()
 	enchantEvents:SetScript("OnEvent", safeUpdateEnchants)
 	C_Timer.NewTicker(1, safeUpdateEnchants) -- catches expiry and charge changes
 
+	local IN_COMBAT_STEPS = { "UpdateMaxPower", "UpdatePower", "UpdatePowerColor", "UpdateStatusText", "UpdateCenterStatusIcon" }
+
 	-- UpdateAll calls Show/Hide, blocked in combat on these secure frames; RegisterUnitWatch handles visibility,
 	-- so in combat refresh only what shows the unit's state
 	function update(f)
 		if not InCombatLockdown() then
 			safeUpdateAll(f)
 		elseif UnitExists(f.displayedUnit) then
-			CompactUnitFrame_UpdateMaxHealth(f)
+			-- Same steps safeUpdateAll falls back to: each on its own pcall, so one secret throw doesn't skip the rest.
+			-- Silent, as there: target of target runs this every frame
+			pcall(CompactUnitFrame_UpdateMaxHealth, f)
 			safeHealth(f)
-			CompactUnitFrame_UpdateMaxPower(f)
-			CompactUnitFrame_UpdatePower(f)
-			CompactUnitFrame_UpdatePowerColor(f)
-			CompactUnitFrame_UpdateStatusText(f)
-			CompactUnitFrame_UpdateCenterStatusIcon(f)
+			for _, name in ipairs(IN_COMBAT_STEPS) do
+				pcall(_G["CompactUnitFrame_" .. name], f)
+			end
 		end
 	end
 
@@ -806,7 +882,8 @@ local function Build()
 		for f in pairs(watched) do
 			f.editHighlight:Show()
 			UnregisterUnitWatch(f)
-			CompactUnitFrame_SetUnit(f, "player")
+			-- SetUnit runs Blizzard's full redraw, which can throw on secrets; the unit is set before that, so carry on
+			pcall(CompactUnitFrame_SetUnit, f, "player")
 			f:Show()
 		end
 		updateAuras(target)
@@ -816,7 +893,7 @@ local function Build()
 		player.editHighlight:Hide()
 		for f, unit in pairs(watched) do
 			f.editHighlight:Hide()
-			CompactUnitFrame_SetUnit(f, unit)
+			if not pcall(CompactUnitFrame_SetUnit, f, unit) then update(f) end
 			RegisterUnitWatch(f)
 		end
 		updateAuras(target)
@@ -832,7 +909,7 @@ local function Build()
 			return
 		end
 		if event == "UNIT_LEVEL" then
-			updateLevel()
+			isolated(updateLevel)
 			return
 		end
 		if event == "RAID_TARGET_UPDATE" then
@@ -849,15 +926,20 @@ local function Build()
 		end
 		if event == "PLAYER_TARGET_CHANGED" then
 			if target.unit == "target" then
-				update(target)
-				target:UpdatePrivateAuras(true) -- aura display only listens to UNIT_AURA, so rebuild it for the new target
-				updateAuras(target)
-				updateLevel()
+				-- Health and power first, as Blizzard and Raid Style Frames do. Each step isolated: they're independent,
+				-- and a throw in one (secret values in combat) must not leave the others showing the old target
+				isolated(update, target)
+				isolated(target.UpdatePrivateAuras, target, true) -- aura display only listens to UNIT_AURA, so rebuild it
+				isolated(updateAuras, target)
+				isolated(updateLevel)
 			end
 			return
 		end
 		if event == "PLAYER_REGEN_ENABLED" and target.unit then -- set up already: catch up on what combat skipped
 			target:UpdatePrivateAuras(true)
+			-- Full redraw and level color: in combat only the secret-safe parts of these could run
+			if UnitExists(target.unit) then isolated(update, target) end
+			isolated(updateLevel)
 			if sizePending then refresh() end
 			return
 		end
@@ -900,6 +982,9 @@ function Addon.InitRaidFrames(ns)
 		db[key .. "SizeInside"] = nil
 	end
 	db.iconSize, db.iconSizeInside = nil, nil
+	for key, targetKey in pairs(TARGET_SIZE_KEYS) do
+		db[targetKey] = db[targetKey] or db[key .. "Size"]
+	end
 	if not db.enabled then
 		return
 	end
