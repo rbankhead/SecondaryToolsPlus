@@ -12,6 +12,7 @@ Addon.Options = Options
 
 local category
 local panel
+local pages = {} -- feature pages in menu order, also listed in the in-combat window
 
 ----------------------------------------------------------------------------
 -- Shared widget helpers (ported from the original SwingTimerBuffTracking
@@ -124,6 +125,19 @@ local function MakePage(name, description)
 	scrollChild:SetWidth(560)
 	scrollFrame:SetScrollChild(scrollChild)
 
+	-- Content follows the page's width; the scroll bar shows only when the content doesn't fit
+	scrollFrame:HookScript("OnSizeChanged", function(_, width) scrollChild:SetWidth(width) end)
+	local bar = scrollFrame.ScrollBar
+	if bar then
+		local function updateBar()
+			local scrollable = scrollFrame:GetVerticalScrollRange() > 1
+			bar:SetShown(scrollable)
+			if not scrollable then scrollFrame:SetVerticalScroll(0) end
+		end
+		scrollFrame:HookScript("OnScrollRangeChanged", updateBar)
+		scrollFrame:HookScript("OnShow", updateBar)
+	end
+
 	return page, scrollChild
 end
 
@@ -141,6 +155,7 @@ local function FinishPage(page, scrollChild, y, refreshers)
 	fill()
 	page:Hide()
 	page:SetScript("OnShow", fill)
+	table.insert(pages, page)
 	Settings.RegisterCanvasLayoutSubcategory(category, page, page.name)
 end
 
@@ -537,15 +552,176 @@ function Options:BuildRaidFramesPanel()
 	FinishPage(sub, scrollChild, y, refreshers)
 end
 
+----------------------------------------------------------------------------
+-- The /stp window. Addon code can't open Blizzard's Settings panel in combat,
+-- so /stp shows the same pages in our own plain window instead (borrowed
+-- while it's open, handed back to the Settings panel when it closes).
+----------------------------------------------------------------------------
+
+local window, windowContent, shownPage
+local pageButtons = {}
+
+local function ShowWindowPage(page)
+	if shownPage and shownPage ~= page and shownPage:GetParent() == windowContent then
+		shownPage:Hide()
+	end
+	if page:GetParent() ~= windowContent then
+		page.stpHome = { parent = page:GetParent(), points = {} }
+		for i = 1, page:GetNumPoints() do
+			page.stpHome.points[i] = { page:GetPoint(i) }
+		end
+		page:SetParent(windowContent)
+	end
+	page:ClearAllPoints()
+	page:SetAllPoints(windowContent)
+	page:Show()
+	shownPage = page
+	for _, b in ipairs(pageButtons) do
+		b:SetSelected(b.page == page)
+	end
+end
+
+-- Put borrowed pages back where the Settings panel left them
+local function ReturnPages()
+	for _, page in ipairs(pages) do
+		if page:GetParent() == windowContent then
+			page:Hide()
+			page:SetParent(page.stpHome.parent)
+			page:ClearAllPoints()
+			for _, p in ipairs(page.stpHome.points) do
+				page:SetPoint(unpack(p))
+			end
+		end
+	end
+end
+
+-- Built from Blizzard's own Settings window template and list textures, so it matches the game's options screen
+local MIN_W, MIN_H = 700, 440
+local LIST_W = 190
+
+-- Size and spot are remembered across sessions
+local function SaveGeometry()
+	local point, _, relPoint, x, y = window:GetPoint(1)
+	Addon.db.optionsWindow = { w = window:GetWidth(), h = window:GetHeight(), point = point, relPoint = relPoint, x = x, y = y }
+end
+
+local function MakeNavButton(parent, page)
+	local b = CreateFrame("Button", nil, parent)
+	b:SetSize(LIST_W, 30)
+	b.page = page
+
+	b.selected = b:CreateTexture(nil, "BACKGROUND")
+	b.selected:SetAtlas("Options_List_Active")
+	b.selected:SetAllPoints()
+	local highlight = b:CreateTexture(nil, "HIGHLIGHT")
+	highlight:SetAtlas("Options_List_Hover")
+	highlight:SetAllPoints()
+
+	local label = b:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	label:SetPoint("LEFT", 10, 0)
+	label:SetPoint("RIGHT", -6, 0)
+	label:SetJustifyH("LEFT")
+	label:SetText(page.name)
+
+	function b:SetSelected(selected)
+		self.selected:SetShown(selected)
+	end
+	b:SetScript("OnClick", function() ShowWindowPage(page) end)
+	b:SetSelected(false)
+	return b
+end
+
+local function BuildWindow()
+	window = CreateFrame("Frame", "SecondaryToolsPlusOptionsWindow", UIParent, "SettingsFrameTemplate")
+	window:Hide()
+	window:SetFrameStrata("DIALOG")
+	window:SetToplevel(true)
+	window:SetClampedToScreen(true)
+	window:EnableMouse(true)
+	window:SetMovable(true)
+	window:SetResizable(true)
+	if window.SetResizeBounds then
+		window:SetResizeBounds(MIN_W, MIN_H)
+	elseif window.SetMinResize then
+		window:SetMinResize(MIN_W, MIN_H)
+	end
+	window:RegisterForDrag("LeftButton")
+	window:SetScript("OnDragStart", window.StartMoving)
+	window:SetScript("OnDragStop", function()
+		window:StopMovingOrSizing()
+		SaveGeometry()
+	end)
+	window:SetScript("OnHide", function()
+		window:StopMovingOrSizing()
+		ReturnPages()
+	end)
+	window.NineSlice.Text:SetText(Addon.name)
+	window.NineSlice.Text:SetJustifyH("CENTER")
+	-- The template's own click goes through HideUIPanel, which does nothing for windows it doesn't manage
+	window.ClosePanelButton:SetScript("OnClick", function() window:Hide() end)
+	tinsert(UISpecialFrames, window:GetName()) -- Escape closes it
+
+	local saved = Addon.db and Addon.db.optionsWindow
+	if saved then
+		window:SetSize(math.max(saved.w, MIN_W), math.max(saved.h, MIN_H))
+		window:SetPoint(saved.point, UIParent, saved.relPoint, saved.x, saved.y)
+	else
+		window:SetSize(880, 600)
+		window:SetPoint("CENTER")
+	end
+
+	-- Feature list on the left, like the game's options categories
+	for i, page in ipairs(pages) do
+		local b = MakeNavButton(window, page)
+		b:SetPoint("TOPLEFT", 22, -58 - (i - 1) * 30)
+		pageButtons[i] = b
+	end
+
+	local divider = window:CreateTexture(nil, "ARTWORK")
+	divider:SetColorTexture(0.5, 0.5, 0.5, 0.6)
+	divider:SetWidth(1)
+	divider:SetPoint("TOPLEFT", 22 + LIST_W + 6, -56)
+	divider:SetPoint("BOTTOMLEFT", 22 + LIST_W + 6, 48)
+
+	windowContent = CreateFrame("Frame", nil, window)
+	windowContent:SetPoint("TOPLEFT", 22 + LIST_W + 14, -44)
+	windowContent:SetPoint("BOTTOMRIGHT", -16, 48)
+
+	local done = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+	done:SetSize(96, 22)
+	done:SetPoint("BOTTOMRIGHT", -30, 16)
+	done:SetText(DONE)
+	done:SetScript("OnClick", function() window:Hide() end)
+
+	-- Resize grip, bottom-right corner
+	local grip = CreateFrame("Button", nil, window)
+	grip:SetSize(16, 16)
+	grip:SetPoint("BOTTOMRIGHT", -6, 6)
+	grip:SetFrameLevel(windowContent:GetFrameLevel() + 20)
+	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+	grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+	grip:SetScript("OnMouseDown", function() window:StartSizing("BOTTOMRIGHT") end)
+	grip:SetScript("OnMouseUp", function()
+		window:StopMovingOrSizing()
+		SaveGeometry()
+	end)
+end
+
+local function OpenWindow()
+	if not window then
+		BuildWindow()
+	end
+	window:Show()
+	ShowWindowPage(shownPage or pages[#pages]) -- last one used, else Raid-Style Frames
+end
+
+-- Always our own window, in or out of combat, so /stp looks the same either way
 function Options:Open()
 	if not category then
 		return
 	end
-	-- OpenToCategory's argument has shifted between client builds; try the
-	-- category object first and its numeric id as a fallback.
-	if not pcall(Settings.OpenToCategory, category) then
-		pcall(Settings.OpenToCategory, category.GetID and category:GetID() or nil)
-	end
+	OpenWindow()
 end
 
 SLASH_SECONDARYTOOLSPLUS1 = "/stp"
