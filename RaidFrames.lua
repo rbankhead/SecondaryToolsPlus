@@ -185,6 +185,16 @@ local function Build()
 			f:SetScript("OnEvent", f.OnEvent)
 			-- Replaces CompactUnitFrame_OnUpdate, so it stays registered every frame instead of only when dirty
 			f.OnUpdate = function(self, elapsed)
+				-- Health and power events stop reaching these frames in battlegrounds, so the bars are set every frame
+				local unit = self.displayedUnit
+				if unit and UnitExists(unit) then
+					self.healthBar:SetMinMaxValues(0, UnitHealthMax(unit))
+					self.healthBar:SetValue(UnitHealth(unit))
+					if self.powerBar then
+						self.powerBar:SetMinMaxValues(0, UnitPowerMax(unit))
+						self.powerBar:SetValue(UnitPower(unit))
+					end
+				end
 				if self.healthDirty then
 					self.healthDirty = false
 					safeHealth(self)
@@ -364,6 +374,14 @@ local function Build()
 		if hasSecrets then options.displaySelectionHighlight = false end
 		return function(frame)
 			DefaultCompactUnitFrameSetup(frame)
+			-- Blizzard's ping match compares a GUID that's secret in battlegrounds; no ping icon beats an error per ping
+			if hasSecrets and frame.pingIconFrame then
+				frame.pingIconFrame:SetGUIDMatch(function(guid)
+					local mine = frame.unit and UnitGUID(frame.unit)
+					if issecretvalue(guid) or issecretvalue(mine) then return false end
+					return guid == mine
+				end)
+			end
 			applyShieldLook(frame)
 			frame.updateAllSetupFunc = nil
 			-- Blizzard's size comes from the character's Edit Mode layout, which can differ per character.
