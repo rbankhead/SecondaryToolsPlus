@@ -41,6 +41,7 @@ frame:SetScript("OnEvent", function(_, _, arg1)
 	local tooltipNs = EnsureNamespace(Addon.db, "tooltip", Addon.TooltipDefaults)
 	local raidFramesNs = EnsureNamespace(Addon.db, "raidFrames", Addon.RaidFramesDefaults)
 	local automationNs = EnsureNamespace(Addon.db, "automation", Addon.AutomationDefaults)
+	local clickTargetNs = EnsureNamespace(Addon.db, "clickTarget", Addon.ClickTargetDefaults)
 	-- Settings left behind by removed features
 	Addon.db.buffSpinner, Addon.db.portraits, Addon.db.swingTimerLearned, Addon.charDb.swingTimer = nil, nil, nil, nil
 
@@ -61,6 +62,9 @@ frame:SetScript("OnEvent", function(_, _, arg1)
 	end
 	if Addon.InitAutomation then
 		Addon.InitAutomation(automationNs)
+	end
+	if Addon.InitClickTarget then
+		Addon.InitClickTarget(clickTargetNs)
 	end
 
 	if Addon.Options then

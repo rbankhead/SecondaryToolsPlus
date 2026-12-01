@@ -369,6 +369,34 @@ function Options:Init()
 		FinishPage(page, scrollChild, y, refreshers)
 	end
 
+	do
+		local page, scrollChild = MakePage("Click Targeting", "Target a unit by holding a modifier and left-clicking its unit frame. Changes made in combat apply when combat ends.")
+		local y = -8
+		local refreshers = {}
+
+		local function ClickTargetDb()
+			return Addon.db and Addon.db.clickTarget
+		end
+
+		for _, item in ipairs({ { key = "shift", label = "Shift + left-click targets" }, { key = "ctrl", label = "Ctrl + left-click targets" }, { key = "alt", label = "Alt + left-click targets" } }) do
+			local check = MakeCheck(scrollChild, item.label, function(value)
+				ClickTargetDb()[item.key] = value
+				Addon.ClickTarget.ApplyAll()
+			end)
+			check:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 16, y)
+			y = y - 26
+
+			table.insert(refreshers, function()
+				local d = ClickTargetDb()
+				if d then
+					check:SetChecked(d[item.key])
+				end
+			end)
+		end
+
+		FinishPage(page, scrollChild, y, refreshers)
+	end
+
 	Options:BuildRaidFramesPanel()
 	Options:BuildAutomationPanel()
 	Settings.RegisterAddOnCategory(category)
